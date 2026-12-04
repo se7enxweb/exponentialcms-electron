@@ -1,6 +1,6 @@
 # @exponentialcms/electron
 
-[![CI](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml) [![License: GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT](https://img.shields.io/badge/license-GPL--2.0--or--later%20OR%20LGPL--2.1--or--later%20OR%20MIT-blue)](LICENSE)
+[![CI](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml) [![License: GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT](https://img.shields.io/badge/license-GPL--2.0--or--later%20OR%20LGPL--2.1--or--later%20OR%20MIT-blue)](LICENSE) ![npm: not published yet](https://img.shields.io/badge/npm-not%20published%20yet-lightgrey)
 
 [Electron](https://www.electronjs.org) integration for the [Exponential CMS](https://github.com/se7enxweb/exponential):
 the client, and with it the API key, stays in the main process. Renderers run named operations of an allow-list over
@@ -9,6 +9,8 @@ CommonJS, Node 20+, no runtime dependencies, and no dependency on `electron` its
 structurally).
 
 > Status: 1.0.0, not published yet. Peer: `@exponentialcms/client`.
+
+> New here? The [5-minute Hello World](https://github.com/se7enxweb/create-exponentialcms/blob/main/docs/getting-started.md) runs Exponential 6 in a container and puts a typed query on a page.
 
 ```sh
 npm install @exponentialcms/client @exponentialcms/electron
