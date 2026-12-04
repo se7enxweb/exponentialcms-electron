@@ -43,4 +43,4 @@ a preload function that returns the raw result (see [errors-and-retries.md](erro
 **Subscriptions in the page?** Run them in the main process and forward events with `webContents.send()` to windows
 of allowed origins.
 
-**License?** GNU GPL v2.0 or later.
+**License?** GNU GPL v2.0 or later, GNU LGPL v2.1 or later, or MIT, at your choice (see [LICENSE](../LICENSE)).
