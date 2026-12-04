@@ -1,5 +1,7 @@
 # @exponentialcms/electron
 
+[![CI](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml)
+
 [Electron](https://www.electronjs.org) integration for the [Exponential CMS](https://github.com/se7enxweb/exponential):
 the client, and with it the API key, stays in the main process. Renderers run named operations of an allow-list over
 IPC and get plain data back; the key is stored on disk encrypted with Electron's `safeStorage`. TypeScript, ESM and
