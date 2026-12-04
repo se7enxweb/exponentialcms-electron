@@ -101,7 +101,42 @@ with the codes `forbidden-origin`, `unknown-operation`, `invalid-variables` and 
   to read a plain-text key without it. It writes a new temporary file (flag `wx`, mode 0600), checks its mode, and
   renames it over the key file; it refuses a key file whose mode is not 0600 (not checked on Windows).
 
-More in [docs/guide.md](docs/guide.md).
+More in [docs/security.md](docs/security.md) and [docs/guide.md](docs/guide.md).
+
+## Features
+
+- **The key stays in the main process.** The page gets one function, `run(name, variables)`.
+- **An allow-list of operations.** Pages name operations; they never send GraphQL. Mutations must be marked.
+- **Origin checks on every request**, from the sending frame; exact origins, custom protocols, `file://` only exactly.
+- **Plain JSON variables** with size and depth limits; prototype-pollution keys refused.
+- **Plain-object errors** with fixed messages; credentials redacted from server messages.
+- **An encrypted key store** with `safeStorage`: 0600 file, atomic replace, no plain text unless you allow it.
+- **No dependency on `electron`**: structural types, testable with stand-ins.
+
+## Compatibility
+
+| | Supported | Tested in CI |
+|---|---|---|
+| Electron | 28 and later | no (stand-ins with Electron's shapes) |
+| Node.js | 20, 22, 24 | yes |
+| macOS, Windows, Linux | yes | Linux |
+| TypeScript | 5.x | yes |
+| ESM and CommonJS | both, typed | yes |
+
+## Documentation
+
+Start at **[docs/README.md](docs/README.md)** (reading paths per audience). Highlights:
+[getting started](docs/getting-started.md), [configuration](docs/configuration.md),
+[API reference](docs/api-reference.md), [security](docs/security.md), [the IPC bridge](docs/ipc-bridge.md),
+[origins](docs/origins.md), [the key store](docs/key-store.md), [offline](docs/offline.md),
+[testing](docs/testing.md), [troubleshooting](docs/troubleshooting.md), and 9 runnable [examples](examples/README.md).
+
+## Development
+
+```bash
+npm ci
+npm run lint && npm run typecheck && npm test && npm run build && npm run docs:check && npm run examples
+```
 
 ## License
 

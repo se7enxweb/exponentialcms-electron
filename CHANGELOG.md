@@ -2,6 +2,9 @@
 
 ## 1.0.0 (not released yet)
 
+- Updated: documentation: a guide per topic, deep dives on the IPC bridge, origins and the key store, an API
+  reference generated from TSDoc with an example for every export, and 9 runnable examples with Electron stand-ins;
+  CI type-checks every code block of the documentation and runs the examples.
 - Added: `exposeExponential()` (main process): named operations of an allow-list over IPC, origin checks, plain JSON
   variables, plain-object errors.
 - Added: `createKeyStore()`: the API key encrypted with `safeStorage`, file mode 0600.

@@ -22,21 +22,69 @@
 
 import { isMutationDocument, type ExponentialClient } from '@exponentialcms/client';
 
-/** The channel the renderer and the main process talk on by default. */
+/**
+ * The IPC channel the renderer and the main process talk on by default: `exponential`. Pass another name to
+ * `exposeExponential({ channel })` and `exponentialBridge(ipcRenderer, channel)` together (for example two sites in one
+ * app).
+ *
+ * @example
+ * ```ts
+ * import { DEFAULT_CHANNEL } from '@exponentialcms/electron/main';
+ *
+ * console.log(DEFAULT_CHANNEL); // 'exponential'
+ * ```
+ */
 export const DEFAULT_CHANNEL = 'exponential';
 
-/** The part of an IpcMainInvokeEvent the handler reads: the frame that sent the request. */
+/**
+ * The part of Electron's `IpcMainInvokeEvent` the handler reads: the frame that sent the request. Its URL decides
+ * the origin check; a frame that is gone (`null`) is refused.
+ *
+ * @example
+ * ```ts
+ * import type { IpcMainInvokeEventLike } from '@exponentialcms/electron/main';
+ *
+ * const fromBundle: IpcMainInvokeEventLike = { senderFrame: { url: 'app://bundle/index.html' } };
+ * const fromGoneFrame: IpcMainInvokeEventLike = { senderFrame: null };
+ * ```
+ */
 export interface IpcMainInvokeEventLike {
   senderFrame: { url: string } | null;
 }
 
-/** The part of Electron's ipcMain the handler uses. */
+/**
+ * The part of Electron's `ipcMain` the handler uses: `handle()` and `removeHandler()`. Electron's own `ipcMain`
+ * fits; so does a fake in tests.
+ *
+ * @example
+ * ```ts
+ * import type { IpcMainInvokeEventLike, IpcMainLike } from '@exponentialcms/electron/main';
+ *
+ * // a fake ipcMain for tests: keeps the handler so the test can call it like Electron would
+ * const handlers = new Map<string, (event: IpcMainInvokeEventLike, ...args: unknown[]) => unknown>();
+ * const fakeIpcMain: IpcMainLike = {
+ *   handle: (channel, listener) => void handlers.set(channel, listener),
+ *   removeHandler: (channel) => void handlers.delete(channel),
+ * };
+ * ```
+ */
 export interface IpcMainLike {
   handle(channel: string, listener: (event: IpcMainInvokeEventLike, ...args: unknown[]) => unknown): void;
   removeHandler(channel: string): void;
 }
 
-/** One operation a renderer may run, by its name. */
+/**
+ * One operation a renderer may run, by its name: a fixed GraphQL document, and `mutation: true` when it changes
+ * content. A renderer never sends a document; values reach the document only as variables.
+ *
+ * @example
+ * ```ts
+ * import type { ExponentialOperation } from '@exponentialcms/electron/main';
+ *
+ * const article: ExponentialOperation = { document: 'query ($id: Int) { node(id: $id) { name } }' };
+ * const hide: ExponentialOperation = { document: 'mutation ($nodeId: Int!) { hideContent(nodeId: $nodeId) { status } }', mutation: true };
+ * ```
+ */
 export interface ExponentialOperation {
   /** The GraphQL document. Values reach it only as variables. */
   document: string;
@@ -44,6 +92,25 @@ export interface ExponentialOperation {
   mutation?: boolean;
 }
 
+/**
+ * The options of {@link exposeExponential}. `ipcMain`, `client`, `operations` and `allowedOrigins` are required.
+ *
+ * @example
+ * ```ts
+ * import { ipcMain } from 'electron';
+ * import type { ExposeExponentialOptions } from '@exponentialcms/electron/main';
+ *
+ * const options: ExposeExponentialOptions = {
+ *   ipcMain,
+ *   client,
+ *   operations: { article: { document: 'query ($id: Int) { node(id: $id) { name } }' } },
+ *   allowedOrigins: ['app://bundle'],
+ *   channel: 'exponential',
+ *   maxVariablesBytes: 65_536,
+ *   maxDepth: 32,
+ * };
+ * ```
+ */
 export interface ExposeExponentialOptions {
   ipcMain: IpcMainLike;
   client: Pick<ExponentialClient, 'request'>;
@@ -62,10 +129,41 @@ export interface ExposeExponentialOptions {
   maxDepth?: number;
 }
 
-/** Why a request was refused or failed. */
+/**
+ * Why a request was refused or failed: `forbidden-origin` (the page may not ask), `unknown-operation` (no such
+ * name, or no name), `invalid-variables` (not a plain JSON object within the limits), `request-failed` (the client
+ * threw: GraphQL errors, HTTP, network, timeout ...).
+ *
+ * @example
+ * ```ts
+ * import type { ExponentialBridgeErrorCode } from '@exponentialcms/electron/main';
+ *
+ * function userText(code: ExponentialBridgeErrorCode): string {
+ *   switch (code) {
+ *     case 'forbidden-origin': return 'This window may not load content.';
+ *     case 'unknown-operation': return 'This app version does not know that request.';
+ *     case 'invalid-variables': return 'The request was malformed.';
+ *     case 'request-failed': return 'The site could not answer.';
+ *   }
+ * }
+ * ```
+ */
 export type ExponentialBridgeErrorCode = 'forbidden-origin' | 'unknown-operation' | 'invalid-variables' | 'request-failed';
 
-/** The answer a renderer gets: plain data, never an Error object, a stack trace or a header. */
+/**
+ * The answer on the channel: `{ ok: true, data }`, or `{ ok: false, error: { code, message, kind?, codes?, status? } }`.
+ * Always plain data: never an Error object, a stack trace or a header.
+ *
+ * @example
+ * ```ts
+ * import type { ExponentialBridgeResult } from '@exponentialcms/electron/main';
+ *
+ * function show(result: ExponentialBridgeResult<{ node: { name: string } | null }>): string {
+ *   if (result.ok) return result.data.node?.name ?? 'not found';
+ *   return `${result.error.code}${result.error.codes ? ' ' + result.error.codes.join(',') : ''}: ${result.error.message}`;
+ * }
+ * ```
+ */
 export type ExponentialBridgeResult<TData = unknown> =
   | { ok: true; data: TData }
   | {
@@ -84,10 +182,22 @@ export type ExponentialBridgeResult<TData = unknown> =
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
- * The origin of an address as allowedOrigins writes it: scheme://host[:port] for every scheme, so app://bundle and
- * file:// can be compared (Node's URL gives "null" as the origin of both). null for an address that cannot be parsed.
+ * The origin of an address as `allowedOrigins` writes it: `scheme://host[:port]` for every scheme, so `app://bundle`
+ * and `file://` can be compared (Node's `URL` gives `"null"` as the origin of both). `file:` addresses give `file://`;
+ * `about:`, `data:`, `blob:` and `javascript:` addresses, addresses without a host, and addresses that cannot be parsed
+ * give `null`.
  *
- *   originOf('app://bundle/index.html'); // 'app://bundle'
+ * @param address - A full address, usually `event.senderFrame.url`.
+ *
+ * @example
+ * ```ts
+ * import { originOf } from '@exponentialcms/electron/main';
+ *
+ * originOf('app://Bundle/index.html');      // 'app://bundle'
+ * originOf('https://app.example.com:8443/x'); // 'https://app.example.com:8443'
+ * originOf('file:///C:/app/index.html');    // 'file://'
+ * originOf('about:blank');                  // null
+ * ```
  */
 export function originOf(address: string): string | null {
   let url: URL;
@@ -104,11 +214,27 @@ export function originOf(address: string): string | null {
 }
 
 /**
- * Checks that a value is plain JSON: null, booleans, finite numbers, strings, arrays and plain objects, not too deep
- * and not too big. Throws a TypeError otherwise (a function, a class instance, a Date, a Map, __proto__ as a key ...).
+ * Checks that a value is plain JSON: `null`, booleans, finite numbers, strings, arrays and plain objects, at most
+ * `maxDepth` (32) levels deep and `maxBytes` (65 536) bytes of JSON. Throws a `TypeError` otherwise: a function, a
+ * class instance, a `Date`, a `Map`, a symbol key, an accessor, `NaN` or `Infinity`, or the keys `__proto__`,
+ * `constructor` and `prototype`.
  *
- *   assertPlainJson({ id: 42 }); // fine
- *   assertPlainJson({ when: new Date() }); // throws
+ * @param value - The value to check.
+ * @param options - `maxBytes` (default 65 536) and `maxDepth` (default 32).
+ * @throws TypeError naming what is wrong.
+ *
+ * @example
+ * ```ts
+ * import { assertPlainJson } from '@exponentialcms/electron/main';
+ *
+ * assertPlainJson({ id: 42, tags: ['a', 'b'] });      // fine
+ * try {
+ *   assertPlainJson({ when: new Date() });           // an object that is not a plain object
+ * } catch (error) {
+ *   console.warn((error as Error).message);
+ * }
+ * assertPlainJson({ text: 'x'.repeat(100) }, { maxBytes: 1024, maxDepth: 4 });
+ * ```
  */
 export function assertPlainJson(value: unknown, options: { maxBytes?: number; maxDepth?: number } = {}): void {
   const maxDepth = options.maxDepth ?? 32;
@@ -165,10 +291,20 @@ const KIND_MESSAGES: Record<string, string> = {
 };
 
 /**
- * The plain-object form of an error thrown by the client: kind, status, GraphQL codes and a fixed message. Only a
- * GraphQL error carries the server's message (with anything that looks like a credential removed).
+ * The plain-object answer of an error thrown by the client: `code: 'request-failed'`, the `kind`, the HTTP `status`,
+ * the GraphQL `codes`, and a fixed message per kind. Only a GraphQL error carries the server's message, with anything
+ * that looks like a key (`expk_...`) or a `Bearer`/`Basic` credential removed, cut at 1000 characters.
  *
- *   errorResult(new ExponentialHttpError(502, body)); // { ok: false, error: { code: 'request-failed', message: 'The site answered with an error', kind: 'http', status: 502 } }
+ * @param error - Whatever the client threw.
+ *
+ * @example
+ * ```ts
+ * import { ExponentialHttpError } from '@exponentialcms/client';
+ * import { errorResult } from '@exponentialcms/electron/main';
+ *
+ * const result = errorResult(new ExponentialHttpError(502, '<html>Bad gateway</html>'));
+ * // { ok: false, error: { code: 'request-failed', message: 'The site answered with an error', kind: 'http', status: 502 } }
+ * ```
  */
 export function errorResult(error: unknown): ExponentialBridgeResult<never> {
   const details: Extract<ExponentialBridgeResult, { ok: false }>['error'] = { code: 'request-failed', message: 'The request failed' };
@@ -193,14 +329,33 @@ export function errorResult(error: unknown): ExponentialBridgeResult<never> {
 }
 
 /**
- * Registers ipcMain.handle(channel) for the renderers: they run named operations of the allow-list with plain JSON
- * variables, from allowed origins only, and get an ExponentialBridgeResult. Returns a function that removes the
- * handler again.
+ * Registers `ipcMain.handle(channel)` for the renderers. A renderer names an operation of the allow-list and passes
+ * plain JSON variables; the handler checks the sending frame's origin, the name and the variables, runs the operation
+ * with the client, and answers an {@link ExponentialBridgeResult}. Returns a function that removes the handler.
  *
- *   const dispose = exposeExponential({ ipcMain, client, allowedOrigins: ['app://bundle'], operations: {
+ * Checked once, at setup (throws `TypeError`): every operation has a document; a mutation document is marked
+ * `mutation: true`; every entry of `allowedOrigins` is written exactly as an origin (`file://` exactly, for files);
+ * `allowedOrigins` is not empty.
+ *
+ * @param options - See {@link ExposeExponentialOptions}.
+ * @returns A function that calls `ipcMain.removeHandler(channel)`.
+ *
+ * @example
+ * ```ts
+ * import { app, ipcMain } from 'electron';
+ * import { exposeExponential } from '@exponentialcms/electron/main';
+ *
+ * const dispose = exposeExponential({
+ *   ipcMain,
+ *   client,
+ *   allowedOrigins: ['app://bundle'],
+ *   operations: {
  *     article: { document: 'query ($id: Int) { node(id: $id) { name } }' },
- *     rename: { document: 'mutation ($id: Int!, $name: String!) { ... }', mutation: true },
- *   } });
+ *     hide: { document: 'mutation ($nodeId: Int!) { hideContent(nodeId: $nodeId) { status } }', mutation: true },
+ *   },
+ * });
+ * app.on('will-quit', dispose);
+ * ```
  */
 export function exposeExponential(options: ExposeExponentialOptions): () => void {
   const channel = options.channel ?? DEFAULT_CHANNEL;
@@ -264,7 +419,23 @@ export function exposeExponential(options: ExposeExponentialOptions): () => void
   return () => options.ipcMain.removeHandler(channel);
 }
 
-/** The part of Electron's safeStorage the key store uses. */
+/**
+ * The part of Electron's `safeStorage` the key store uses. `getSelectedStorageBackend()` exists on Linux in Electron
+ * 25 and later; the key store treats its answers `basic_text` and `unknown` as no encryption.
+ *
+ * @example
+ * ```ts
+ * import type { SafeStorageLike } from '@exponentialcms/electron/main';
+ *
+ * // a fake for tests: "encrypts" by reversing, and reports a real backend
+ * const fakeSafeStorage: SafeStorageLike = {
+ *   isEncryptionAvailable: () => true,
+ *   encryptString: (text) => new TextEncoder().encode([...text].reverse().join('')),
+ *   decryptString: (bytes) => [...new TextDecoder().decode(bytes)].reverse().join(''),
+ *   getSelectedStorageBackend: () => 'gnome_libsecret',
+ * };
+ * ```
+ */
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Uint8Array;
@@ -276,6 +447,24 @@ export interface SafeStorageLike {
   getSelectedStorageBackend?(): string;
 }
 
+/**
+ * The options of {@link createKeyStore}: `safeStorage`, the file functions of `node:fs/promises` (or fakes), and the
+ * path of the key file. See docs/configuration.md for each with its default.
+ *
+ * @example
+ * ```ts
+ * import { app, safeStorage } from 'electron';
+ * import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+ * import { join } from 'node:path';
+ * import type { KeyStoreOptions } from '@exponentialcms/electron/main';
+ *
+ * const options: KeyStoreOptions = {
+ *   safeStorage, readFile, writeFile, rename, stat, chmod, unlink,
+ *   path: join(app.getPath('userData'), 'exponential.key'),
+ *   allowPlaintext: false,
+ * };
+ * ```
+ */
 export interface KeyStoreOptions {
   safeStorage: SafeStorageLike;
   /** fs.promises.readFile (or a fake): the stored file, or a rejection with code ENOENT when there is none. */
@@ -302,6 +491,22 @@ export interface KeyStoreOptions {
   checkMode?: boolean;
 }
 
+/**
+ * A stored API key: `get()` (the key or `null`), `set(key)` and `clear()`. Call `get()` and `set()` after
+ * `app.whenReady()`: `safeStorage` works only then.
+ *
+ * @example
+ * ```ts
+ * import type { KeyStore } from '@exponentialcms/electron/main';
+ *
+ * async function signOut(keys: KeyStore): Promise<void> {
+ *   await keys.clear();
+ * }
+ * async function signIn(keys: KeyStore, key: string): Promise<void> {
+ *   await keys.set(key); // throws TypeError unless it starts with expk_
+ * }
+ * ```
+ */
 export interface KeyStore {
   /** The stored key, or null when none is stored. Call it after app.whenReady(). */
   get(): Promise<string | null>;
@@ -332,7 +537,23 @@ function fromBase64(text: string): Uint8Array {
 
 const WEAK_BACKENDS = new Set(['basic_text', 'unknown']);
 
-/** Whether safeStorage really encrypts: available, and not the basic_text or unknown backend on Linux. */
+/**
+ * Whether `safeStorage` really encrypts: encryption is available, and the Linux backend (when Electron reports one)
+ * is not `basic_text` or `unknown`. Call it after `app.whenReady()`.
+ *
+ * @param safeStorage - Electron's `safeStorage` (or a fake).
+ *
+ * @example
+ * ```ts
+ * import { app, safeStorage } from 'electron';
+ * import { encryptionUsable } from '@exponentialcms/electron/main';
+ *
+ * await app.whenReady();
+ * if (!encryptionUsable(safeStorage)) {
+ *   console.warn('No keyring: the API key cannot be stored encrypted on this system.');
+ * }
+ * ```
+ */
 export function encryptionUsable(safeStorage: SafeStorageLike): boolean {
   if (!safeStorage.isEncryptionAvailable()) return false;
   const backend = safeStorage.getSelectedStorageBackend?.();
@@ -350,17 +571,27 @@ function randomSuffix(): string {
 }
 
 /**
- * Keeps an API key on disk, encrypted with Electron's safeStorage (the OS keychain, DPAPI or the Linux secret service),
- * in a file with mode 0600 that is replaced in one step (a temporary file, then rename). It refuses to write or read a
- * plain-text key unless allowPlaintext is set, and treats the Linux basic_text backend as plain text. safeStorage
- * works only after the app is ready, so call get() and set() after app.whenReady().
+ * Keeps an API key on disk, encrypted with Electron's `safeStorage` (the macOS keychain, DPAPI on Windows, the Linux
+ * secret service), in a file with mode 0600 that is replaced in one step: a new temporary file (flag `wx`, mode 0600,
+ * mode checked), then a rename over the key file. It refuses to write or read a plain-text key unless
+ * `allowPlaintext` is set, and treats the Linux `basic_text` and `unknown` backends as plain text. It refuses a key
+ * file whose mode is not 0600 (not checked on Windows).
  *
- *   import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
- *   await app.whenReady();
- *   const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink,
- *                                 path: join(app.getPath('userData'), 'exponential.key') });
- *   await keys.set('expk_...');
- *   const key = await keys.get();
+ * @param options - See {@link KeyStoreOptions}.
+ *
+ * @example
+ * ```ts
+ * import { app, safeStorage } from 'electron';
+ * import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+ * import { join } from 'node:path';
+ * import { createKeyStore } from '@exponentialcms/electron/main';
+ *
+ * await app.whenReady();
+ * const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink,
+ *                               path: join(app.getPath('userData'), 'exponential.key') });
+ * await keys.set(keyFromYourSettingsDialog);
+ * const key = await keys.get(); // the key, or null when none is stored
+ * ```
  */
 export function createKeyStore(options: KeyStoreOptions): KeyStore {
   const allowPlaintext = options.allowPlaintext === true;

@@ -1,5 +1,15 @@
 # Guide: Exponential in an Electron app
 
+**What this is.** A one-page tour of the package: why the key stays in the main process, the set-up in four steps,
+origins, calling from the page, storing the key. **When to use it.** For an overview; every topic has its own page
+under [docs/](README.md).
+
+Quick example, the page's side:
+
+```ts
+const data = await window.exponential.run<{ node: { name: string } | null }>('article', { id: 42 });
+```
+
 ## Why the key stays in the main process
 
 Everything a renderer can reach, a script injected into that renderer can reach too: a page that loads a remote
@@ -17,7 +27,7 @@ variables)`, which can only run the operations you listed.
    const operations = {
      article: { document: 'query ($id: Int) { node(id: $id) { name body { xml } } }' },
      children: { document: 'query ($parentId: Int!, $first: Int) { children(parentId: $parentId, first: $first) { nodes { id name } } }' },
-     hide: { document: 'mutation ($id: Int!) { hideLocation(id: $id) { id } }', mutation: true },
+     hide: { document: 'mutation ($nodeId: Int!) { hideContent(nodeId: $nodeId) { status } }', mutation: true },
    };
    ```
 
@@ -25,6 +35,10 @@ variables)`, which can only run the operations you listed.
 3. Expose them:
 
    ```ts
+   import { app, ipcMain } from 'electron';
+   import { exposeExponential, type ExponentialOperation } from '@exponentialcms/electron/main';
+
+   declare const operations: Record<string, ExponentialOperation>; // the list of step 2
    const dispose = exposeExponential({ ipcMain, client, operations, allowedOrigins: ['app://bundle'] });
    app.on('will-quit', dispose);
    ```
@@ -78,7 +92,10 @@ Errors cross the context bridge as plain `Error` objects, so the code is the sta
 ## Storing the key
 
 ```ts
+import { app, safeStorage } from 'electron';
 import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createKeyStore } from '@exponentialcms/electron/main';
 
 await app.whenReady();                    // safeStorage works only after this
 const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink, path: join(app.getPath('userData'), 'exponential.key') });

@@ -12,22 +12,59 @@
  *   const { node } = await window.exponential.run('article', { id: 42 });
  */
 
-/** The part of Electron's ipcRenderer the bridge uses. */
+/**
+ * The part of Electron's `ipcRenderer` the bridge uses: `invoke()`. Electron's own `ipcRenderer` fits; so does a fake
+ * in tests.
+ *
+ * @example
+ * ```ts
+ * import type { IpcRendererLike } from '@exponentialcms/electron/preload';
+ *
+ * // a fake that answers every request with data
+ * const fakeIpcRenderer: IpcRendererLike = {
+ *   invoke: async (_channel, request) => ({ ok: true, data: { echo: request } }),
+ * };
+ * ```
+ */
 export interface IpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
 }
 
-/** What the page gets: one function. */
+/**
+ * What the page gets: one function, `run(name, variables)`, which resolves with the operation's data or rejects with
+ * an `Error` whose message starts with the code (`unknown-operation: This operation is not allowed`).
+ *
+ * @example
+ * ```ts
+ * import type { ExponentialBridge } from '@exponentialcms/electron/preload';
+ *
+ * async function title(bridge: ExponentialBridge, id: number): Promise<string> {
+ *   const data = await bridge.run<{ node: { name: string } | null }>('article', { id });
+ *   return data.node?.name ?? 'Not found';
+ * }
+ * ```
+ */
 export interface ExponentialBridge {
   /** Runs a named operation; resolves with its data, rejects with an Error whose message starts with the code. */
   run<TData = unknown>(name: string, variables?: Record<string, unknown>): Promise<TData>;
 }
 
 /**
- * The object to pass to contextBridge.exposeInMainWorld. Errors cross the context bridge as plain Errors, so the
- * message carries the code: "unknown-operation: This operation is not allowed".
+ * The object to pass to `contextBridge.exposeInMainWorld`. Errors cross the context bridge as plain `Error` objects,
+ * so the code is the start of the message; `kind`, `codes` and `status` of the answer do not reach the page.
  *
- *   contextBridge.exposeInMainWorld('exponential', exponentialBridge(ipcRenderer, 'exponential'));
+ * @param ipcRenderer - Electron's `ipcRenderer` (or a fake).
+ * @param channel - Default `exponential`; the same as `exposeExponential({ channel })`.
+ * @throws TypeError from `run()` when the name is empty or not a string.
+ *
+ * @example
+ * ```ts
+ * import { contextBridge, ipcRenderer } from 'electron';
+ * import { exponentialBridge } from '@exponentialcms/electron/preload';
+ *
+ * // preload script (bundled, or with sandbox: false)
+ * contextBridge.exposeInMainWorld('exponential', exponentialBridge(ipcRenderer));
+ * ```
  */
 export function exponentialBridge(ipcRenderer: IpcRendererLike, channel = 'exponential'): ExponentialBridge {
   return {
