@@ -4,11 +4,13 @@
  *
  *   // main.ts
  *   import { app, ipcMain, safeStorage } from 'electron';
- *   import { readFile, writeFile } from 'node:fs/promises';
+ *   import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
  *   import { createClient, apiKey } from '@exponentialcms/client';
  *   import { createKeyStore, exposeExponential } from '@exponentialcms/electron/main';
  *
- *   const keys = createKeyStore({ safeStorage, readFile, writeFile, path: join(app.getPath('userData'), 'exponential.key') });
+ *   await app.whenReady(); // safeStorage works only once the app is ready
+ *   const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink,
+ *                                 path: join(app.getPath('userData'), 'exponential.key') });
  *   const key = await keys.get();
  *   const client = createClient({ url: 'https://www.example.com', siteaccess: 'site', ...(key ? { auth: apiKey(key) } : {}) });
  *   exposeExponential({ ipcMain, client, allowedOrigins: ['app://bundle'], operations: {
@@ -151,13 +153,32 @@ function failure(code: ExponentialBridgeErrorCode, message: string): Exponential
   return { ok: false, error: { code, message } };
 }
 
-/** The plain-object form of an error thrown by the client: kind, status, GraphQL codes and a redacted message. */
+/** The fixed message of each failure kind: what a server, a proxy or the network said never reaches the renderer. */
+const KIND_MESSAGES: Record<string, string> = {
+  http: 'The site answered with an error',
+  'rate-limited': 'Too many requests; try again later',
+  'shield-challenge': 'The site asked for a challenge this app cannot answer',
+  network: 'The site cannot be reached',
+  timeout: 'The request timed out',
+  aborted: 'The request was aborted',
+  'invalid-response': 'The site sent an answer that cannot be read',
+};
+
+/**
+ * The plain-object form of an error thrown by the client: kind, status, GraphQL codes and a fixed message. Only a
+ * GraphQL error carries the server's message (with anything that looks like a credential removed).
+ *
+ *   errorResult(new ExponentialHttpError(502, body)); // { ok: false, error: { code: 'request-failed', message: 'The site answered with an error', kind: 'http', status: 502 } }
+ */
 export function errorResult(error: unknown): ExponentialBridgeResult<never> {
   const details: Extract<ExponentialBridgeResult, { ok: false }>['error'] = { code: 'request-failed', message: 'The request failed' };
   if (error instanceof Error) {
-    details.message = redact(error.message) || 'The request failed';
     const kind: unknown = (error as { kind?: unknown }).kind;
-    if (typeof kind === 'string') details.kind = kind;
+    if (typeof kind === 'string') {
+      details.kind = kind;
+      if (kind === 'graphql') details.message = redact(error.message) || 'The request failed';
+      else details.message = KIND_MESSAGES[kind] ?? 'The request failed';
+    }
     const status: unknown = (error as { status?: unknown }).status;
     if (typeof status === 'number') details.status = status;
     const errors: unknown = (error as { errors?: unknown }).errors;
@@ -196,8 +217,13 @@ export function exposeExponential(options: ExposeExponentialOptions): () => void
   }
   const origins = new Set<string>();
   for (const origin of options.allowedOrigins) {
-    const normalized = origin === 'file://' ? 'file://' : originOf(origin);
+    // written exactly as originOf() gives it: a path, a trailing slash or upper case would silently mean something else
+    if (/^file:/i.test(origin) && origin !== 'file://') {
+      throw new TypeError(`${origin}: pages from files are allowed with exactly "file://" (every local file), nothing narrower`);
+    }
+    const normalized = originOf(origin);
     if (!normalized) throw new TypeError(`${origin} is not an origin`);
+    if (normalized !== origin) throw new TypeError(`${origin} is not written as an origin; write ${normalized}`);
     origins.add(normalized);
   }
   if (origins.size === 0) throw new TypeError('allowedOrigins is empty: no page could ask');
@@ -243,31 +269,43 @@ export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Uint8Array;
   decryptString(encrypted: Uint8Array): string;
+  /**
+   * Linux only (Electron 25+): the secret store in use. "basic_text" (a hard-coded password) and "unknown" are no
+   * protection, so the key store treats them as no encryption.
+   */
+  getSelectedStorageBackend?(): string;
 }
 
 export interface KeyStoreOptions {
   safeStorage: SafeStorageLike;
   /** fs.promises.readFile (or a fake): the stored file, or a rejection with code ENOENT when there is none. */
   readFile: (path: string, encoding: 'utf8') => Promise<string>;
-  /** fs.promises.writeFile (or a fake); called with mode 0o600. */
-  writeFile: (path: string, data: string, options: { encoding: 'utf8'; mode: number }) => Promise<void>;
-  /** fs.promises.chmod, to set 0600 on a file that existed already (writeFile's mode only applies to a new file). */
+  /** fs.promises.writeFile (or a fake); called for a new temporary file with mode 0o600 and flag 'wx'. */
+  writeFile: (path: string, data: string, options: { encoding: 'utf8'; mode: number; flag: 'wx' }) => Promise<void>;
+  /** fs.promises.rename: replaces the key file with the temporary file in one step. */
+  rename: (from: string, to: string) => Promise<void>;
+  /** fs.promises.stat: the mode of the file is checked (0600) before it is used or put in place. */
+  stat: (path: string) => Promise<{ mode: number }>;
+  /** fs.promises.chmod: sets 0600 on the temporary file when the umask removed nothing but added bits. */
   chmod?: (path: string, mode: number) => Promise<void>;
-  /** fs.promises.unlink, needed for clear(). */
+  /** fs.promises.unlink: needed for clear(), and removes a temporary file after a failed write. */
   unlink?: (path: string) => Promise<void>;
   /** Where the key is kept, e.g. join(app.getPath('userData'), 'exponential.key'). */
   path: string;
   /**
-   * Store the key unencrypted when the system has no encryption (a Linux session without a keyring). Off by default:
-   * the store then refuses to write. Set it only when you accept a plain-text key on disk.
+   * Store the key unencrypted when the system has no real encryption (a Linux session without a keyring, or the
+   * basic_text backend). Off by default: the store then refuses to write. Set it only when you accept a plain-text key
+   * on disk.
    */
   allowPlaintext?: boolean;
+  /** Check that the file has mode 0600. Default: true, except on Windows (where modes mean nothing). */
+  checkMode?: boolean;
 }
 
 export interface KeyStore {
-  /** The stored key, or null when none is stored. */
+  /** The stored key, or null when none is stored. Call it after app.whenReady(). */
   get(): Promise<string | null>;
-  /** Stores a key (expk_...), encrypted with safeStorage. */
+  /** Stores a key (expk_...), encrypted with safeStorage. Call it after app.whenReady(). */
   set(key: string): Promise<void>;
   /** Removes the stored key (needs the unlink option). */
   clear(): Promise<void>;
@@ -292,16 +330,48 @@ function fromBase64(text: string): Uint8Array {
   return out;
 }
 
+const WEAK_BACKENDS = new Set(['basic_text', 'unknown']);
+
+/** Whether safeStorage really encrypts: available, and not the basic_text or unknown backend on Linux. */
+export function encryptionUsable(safeStorage: SafeStorageLike): boolean {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  const backend = safeStorage.getSelectedStorageBackend?.();
+  return backend === undefined || !WEAK_BACKENDS.has(backend);
+}
+
+function isWindows(): boolean {
+  return (globalThis as { process?: { platform?: string } }).process?.platform === 'win32';
+}
+
+function randomSuffix(): string {
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
- * Keeps an API key on disk, encrypted with Electron's safeStorage (the OS keychain, DPAPI or the Linux keyring), in a
- * file with mode 0600. It refuses to write or read a plain-text key unless allowPlaintext is set.
+ * Keeps an API key on disk, encrypted with Electron's safeStorage (the OS keychain, DPAPI or the Linux secret service),
+ * in a file with mode 0600 that is replaced in one step (a temporary file, then rename). It refuses to write or read a
+ * plain-text key unless allowPlaintext is set, and treats the Linux basic_text backend as plain text. safeStorage
+ * works only after the app is ready, so call get() and set() after app.whenReady().
  *
- *   const keys = createKeyStore({ safeStorage, readFile, writeFile, chmod, path: join(app.getPath('userData'), 'exponential.key') });
+ *   import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+ *   await app.whenReady();
+ *   const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink,
+ *                                 path: join(app.getPath('userData'), 'exponential.key') });
  *   await keys.set('expk_...');
  *   const key = await keys.get();
  */
 export function createKeyStore(options: KeyStoreOptions): KeyStore {
   const allowPlaintext = options.allowPlaintext === true;
+  const checkMode = options.checkMode ?? !isWindows();
+  const assertPrivate = async (path: string): Promise<void> => {
+    if (!checkMode) return;
+    const mode = (await options.stat(path)).mode & 0o777;
+    if (mode !== 0o600) {
+      throw new Error(`exponential: the key file has mode ${mode.toString(8).padStart(4, '0')}, not 0600 (chmod 600 it, or store the key again)`);
+    }
+  };
   return {
     async get() {
       let text: string;
@@ -311,6 +381,7 @@ export function createKeyStore(options: KeyStoreOptions): KeyStore {
         if ((error as { code?: unknown } | null)?.code === 'ENOENT') return null;
         throw error;
       }
+      await assertPrivate(options.path);
       let stored: StoredKey;
       try {
         stored = JSON.parse(text) as StoredKey;
@@ -325,7 +396,7 @@ export function createKeyStore(options: KeyStoreOptions): KeyStore {
         return stored.data;
       }
       if (!options.safeStorage.isEncryptionAvailable()) {
-        throw new Error('exponential: the key is encrypted but encryption is not available in this session');
+        throw new Error('exponential: the key is encrypted but encryption is not available in this session (call get() after app.whenReady())');
       }
       return options.safeStorage.decryptString(fromBase64(stored.data));
     },
@@ -334,15 +405,24 @@ export function createKeyStore(options: KeyStoreOptions): KeyStore {
         throw new TypeError('An Exponential API key starts with expk_');
       }
       let stored: StoredKey;
-      if (options.safeStorage.isEncryptionAvailable()) {
+      if (encryptionUsable(options.safeStorage)) {
         stored = { v: 1, encrypted: true, data: toBase64(options.safeStorage.encryptString(key)) };
       } else if (allowPlaintext) {
         stored = { v: 1, encrypted: false, data: key };
       } else {
-        throw new Error('exponential: encryption is not available, so the key is not stored (allowPlaintext is not set)');
+        throw new Error('exponential: no real encryption is available (none, or the basic_text backend), so the key is not stored (allowPlaintext is not set)');
       }
-      await options.writeFile(options.path, JSON.stringify(stored), { encoding: 'utf8', mode: 0o600 });
-      await options.chmod?.(options.path, 0o600);
+      // a new file next to the target ('wx': never an existing one, never a symlink), checked, then renamed over it
+      const temporary = `${options.path}.${randomSuffix()}.tmp`;
+      try {
+        await options.writeFile(temporary, JSON.stringify(stored), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        await options.chmod?.(temporary, 0o600);
+        await assertPrivate(temporary);
+        await options.rename(temporary, options.path);
+      } catch (error) {
+        await options.unlink?.(temporary).catch(() => undefined);
+        throw error;
+      }
     },
     async clear() {
       if (!options.unlink) throw new Error('exponential: clear() needs the unlink option');

@@ -4,6 +4,7 @@ import { ExponentialGraphQLError, ExponentialHttpError } from '@exponentialcms/c
 import {
   assertPlainJson,
   createKeyStore,
+  encryptionUsable,
   errorResult,
   exponentialBridge,
   exposeExponential,
@@ -122,6 +123,12 @@ test('a mutation must be declared, and runs as a mutation', async () => {
   assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: ['app://bundle'], operations: { hide: { document: mutation } } }), /mutation: true/);
   assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: [], operations: {} }), /empty/);
   assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: ['nonsense'], operations: {} }), /not an origin/);
+  for (const origin of ['file:///home/u/app', 'file:', 'FILE://']) {
+    assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: [origin], operations: {} }), /exactly "file:\/\/"/, origin);
+  }
+  for (const origin of ['https://App.example.com', 'https://app.example.com/', 'https://app.example.com/path', 'app://Bundle', 'https://app.example.com:443']) {
+    assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: [origin], operations: {} }), /not written as an origin; write /, origin);
+  }
   assert.throws(() => exposeExponential({ ipcMain: ipc, client, allowedOrigins: ['app://b'], operations: { x: { document: ' ' } } }), /no document/);
   exposeExponential({ ipcMain: ipc, client, allowedOrigins: ['app://bundle'], operations: { hide: { document: mutation, mutation: true } } });
   await call(ipc, 'app://bundle/', { name: 'hide', variables: { id: 1 } });
@@ -141,8 +148,13 @@ test('errors come back as plain objects without stacks or credentials', async ()
   assert.deepEqual(!result.ok && result.error.codes, ['FORBIDDEN']);
   assert.equal(!result.ok && result.error.kind, 'graphql');
   const http = errorResult(new ExponentialHttpError(502, 'body'));
-  assert.deepEqual(http, { ok: false, error: { code: 'request-failed', message: 'HTTP 502', kind: 'http', status: 502 } });
+  assert.deepEqual(http, { ok: false, error: { code: 'request-failed', message: 'The site answered with an error', kind: 'http', status: 502 } });
   assert.deepEqual(errorResult('weird'), { ok: false, error: { code: 'request-failed', message: 'The request failed' } });
+  // only GraphQL errors carry the server's message; network failures and plain errors get fixed text
+  const network = Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:443 via proxy user:pass@corp'), { kind: 'network' });
+  assert.deepEqual(errorResult(network), { ok: false, error: { code: 'request-failed', message: 'The site cannot be reached', kind: 'network' } });
+  assert.deepEqual(errorResult(new Error('internal detail')), { ok: false, error: { code: 'request-failed', message: 'The request failed' } });
+  assert.equal(!errorResult(Object.assign(new Error('x'), { kind: 'new-kind' })).ok && (errorResult(Object.assign(new Error('x'), { kind: 'new-kind' })) as { error: { message: string } }).error.message, 'The request failed');
 });
 
 test('the preload bridge sends name and variables and unwraps the answer', async () => {
@@ -156,65 +168,115 @@ test('the preload bridge sends name and variables and unwraps the answer', async
   await assert.rejects(bridge.run(''), TypeError);
 });
 
-function fakeSafeStorage(available: boolean): SafeStorageLike {
-  return {
+function fakeSafeStorage(available: boolean, backend?: string): SafeStorageLike {
+  const storage: SafeStorageLike = {
     isEncryptionAvailable: () => available,
     encryptString: (text) => new TextEncoder().encode(`enc:${[...text].reverse().join('')}`),
     decryptString: (bytes) => [...new TextDecoder().decode(bytes).slice(4)].reverse().join(''),
   };
+  if (backend !== undefined) storage.getSelectedStorageBackend = () => backend;
+  return storage;
 }
 
-function fakeFs() {
+function fakeFs(umaskMode = 0o600) {
   const files = new Map<string, { data: string; mode: number }>();
+  const log: string[] = [];
   const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   return {
     files,
+    log,
     readFile: async (path: string) => {
       const file = files.get(path);
       if (!file) throw enoent();
       return file.data;
     },
-    writeFile: async (path: string, data: string, options: { mode: number }) => void files.set(path, { data, mode: options.mode }),
+    writeFile: async (path: string, data: string, options: { mode: number; flag: 'wx' }) => {
+      log.push(`write ${path} ${options.flag} ${options.mode.toString(8)}`);
+      if (options.flag === 'wx' && files.has(path)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      files.set(path, { data, mode: umaskMode });
+    },
+    rename: async (from: string, to: string) => {
+      const file = files.get(from);
+      if (!file) throw enoent();
+      log.push(`rename ${from} ${to}`);
+      files.delete(from);
+      files.set(to, file);
+    },
+    stat: async (path: string) => {
+      const file = files.get(path);
+      if (!file) throw enoent();
+      return { mode: 0o100000 | file.mode };
+    },
     chmod: async (path: string, mode: number) => {
       const file = files.get(path);
       if (file) file.mode = mode;
     },
     unlink: async (path: string) => {
+      log.push(`unlink ${path}`);
       if (!files.delete(path)) throw enoent();
     },
   };
 }
 
-test('the key store encrypts with safeStorage, writes 0600 and reads the key back', async () => {
-  const fs = fakeFs();
-  const keys = createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: '/data/exponential.key' });
+test('the key store encrypts with safeStorage, writes a 0600 temporary file and renames it into place', async () => {
+  const fs = fakeFs(0o644);
+  const keys = createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: '/data/exponential.key', checkMode: true });
   assert.equal(await keys.get(), null);
   await keys.set('expk_1_secret');
+  assert.match(fs.log[0] ?? '', /^write \/data\/exponential\.key\.[0-9a-f]{16}\.tmp wx 600$/);
+  assert.match(fs.log[1] ?? '', /^rename \/data\/exponential\.key\.[0-9a-f]{16}\.tmp \/data\/exponential\.key$/);
   const file = fs.files.get('/data/exponential.key');
-  assert.equal(file?.mode, 0o600);
+  assert.equal(file?.mode, 0o600, 'chmod fixed what the umask left');
+  assert.equal(fs.files.size, 1, 'no temporary file is left');
   assert.doesNotMatch(file?.data ?? '', /expk_1_secret/);
   assert.equal(await keys.get(), 'expk_1_secret');
   await assert.rejects(keys.set('not-a-key'), TypeError);
   await keys.clear();
   await keys.clear();
   assert.equal(await keys.get(), null);
-  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(true), readFile: fs.readFile, writeFile: fs.writeFile, path: 'x' }).clear(), /unlink/);
+  const noUnlink = { readFile: fs.readFile, writeFile: fs.writeFile, rename: fs.rename, stat: fs.stat };
+  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(true), ...noUnlink, path: 'x' }).clear(), /unlink/);
 });
 
-test('without encryption the key store refuses unless allowPlaintext is set', async () => {
+test('the key store refuses files that are not 0600, and cleans up a failed write', async () => {
   const fs = fakeFs();
-  const strict = createKeyStore({ safeStorage: fakeSafeStorage(false), ...fs, path: 'k' });
-  await assert.rejects(strict.set('expk_1_x'), /encryption is not available/);
-  assert.equal(fs.files.size, 0);
-  const loose = createKeyStore({ safeStorage: fakeSafeStorage(false), ...fs, path: 'k', allowPlaintext: true });
+  const keys = createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: 'k', checkMode: true });
+  await keys.set('expk_1_x');
+  const stored = fs.files.get('k');
+  assert.ok(stored);
+  stored.mode = 0o644;
+  await assert.rejects(keys.get(), /mode 0644, not 0600/);
+  // without chmod the umask's 0644 stays: the write is refused and the temporary file removed
+  const loose = fakeFs(0o644);
+  const noChmod = { readFile: loose.readFile, writeFile: loose.writeFile, rename: loose.rename, stat: loose.stat, unlink: loose.unlink };
+  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(true), ...noChmod, path: 'k', checkMode: true }).set('expk_1_x'), /not 0600/);
+  assert.equal(loose.files.size, 0);
+  assert.ok(loose.log.some((l) => l.startsWith('unlink k.')));
+  // checkMode false (Windows): no mode checks
+  stored.mode = 0o666;
+  assert.equal(await createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: 'k', checkMode: false }).get(), 'expk_1_x');
+});
+
+test('without real encryption the key store refuses unless allowPlaintext is set', async () => {
+  for (const storage of [fakeSafeStorage(false), fakeSafeStorage(true, 'basic_text'), fakeSafeStorage(true, 'unknown')]) {
+    const fs = fakeFs();
+    await assert.rejects(createKeyStore({ safeStorage: storage, ...fs, path: 'k', checkMode: true }).set('expk_1_x'), /no real encryption/);
+    assert.equal(fs.files.size, 0);
+  }
+  assert.equal(encryptionUsable(fakeSafeStorage(true, 'gnome_libsecret')), true);
+  assert.equal(encryptionUsable(fakeSafeStorage(true)), true);
+  assert.equal(encryptionUsable(fakeSafeStorage(true, 'basic_text')), false);
+  const fs = fakeFs();
+  const strict = createKeyStore({ safeStorage: fakeSafeStorage(true, 'basic_text'), ...fs, path: 'k', checkMode: true });
+  const loose = createKeyStore({ safeStorage: fakeSafeStorage(true, 'basic_text'), ...fs, path: 'k', allowPlaintext: true, checkMode: true });
   await loose.set('expk_1_x');
+  assert.match(fs.files.get('k')?.data ?? '', /"encrypted":false/);
   assert.equal(await loose.get(), 'expk_1_x');
   await assert.rejects(strict.get(), /plain-text key/);
   fs.files.set('enc', { data: JSON.stringify({ v: 1, encrypted: true, data: 'AAAA' }), mode: 0o600 });
-  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(false), ...fs, path: 'enc' }).get(), /not available/);
+  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(false), ...fs, path: 'enc', checkMode: true }).get(), /app\.whenReady/);
   fs.files.set('bad', { data: 'garbage', mode: 0o600 });
-  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: 'bad' }).get(), /cannot be read/);
-  const broken = createKeyStore({ safeStorage: fakeSafeStorage(true), readFile: async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }, writeFile: fs.writeFile, path: 'p' });
+  await assert.rejects(createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, path: 'bad', checkMode: true }).get(), /cannot be read/);
+  const broken = createKeyStore({ safeStorage: fakeSafeStorage(true), ...fs, readFile: async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }, path: 'p' });
   await assert.rejects(broken.get(), /EACCES/);
 });
-

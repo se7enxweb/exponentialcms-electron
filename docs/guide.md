@@ -35,8 +35,10 @@ variables)`, which can only run the operations you listed.
    contextBridge.exposeInMainWorld('exponential', exponentialBridge(ipcRenderer));
    ```
 
-   Preload scripts of sandboxed renderers are CommonJS, so `require('@exponentialcms/electron/preload')` loads the
-   CommonJS build. A bundler can use the ES module build instead.
+   A sandboxed preload (`sandbox: true`, the default since Electron 20) can `require()` only `electron` and a few
+   built-ins, not packages from `node_modules`. Bundle the preload (esbuild, Vite, webpack) so this package is inlined,
+   or write the bridge inline: the README shows the ten lines it takes. Without the sandbox, `require` loads the
+   CommonJS build directly.
 
 ## Origins
 
@@ -48,8 +50,14 @@ variables)`, which can only run the operations you listed.
 | a custom protocol `app://bundle/index.html` | `app://bundle` |
 | a file `file:///.../index.html` | `file://` (allows every local file) |
 
-A window that navigated to another site, an `about:blank` frame or a `data:` page gets `forbidden-origin`. Register a
-custom protocol with `protocol.handle` and load your UI from it: that is narrower than `file://`.
+Write each entry exactly as an origin: lower case, no path, no trailing slash, no default port. `exposeExponential()`
+throws on anything else, and on any `file:` entry other than exactly `file://`.
+
+The check reads `event.senderFrame.url` on every request, so it follows navigation: once a window navigated to a site
+that is not listed, its requests are refused, and a request from a frame that is already gone (`senderFrame` is null)
+is refused as well. An `about:blank` frame or a `data:` page gets `forbidden-origin`. Register a custom protocol with
+`protocol.handle` and load your UI from it: that is narrower than `file://`. Also stop unexpected navigation
+(`will-navigate`, `setWindowOpenHandler`); the origin check is a second line, not the only one.
 
 ## Calling from the page
 
@@ -61,7 +69,7 @@ declare global {
 try {
   const data = await window.exponential.run<{ node: { name: string } | null }>('article', { id: 42 });
 } catch (error) {
-  // "request-failed: HTTP 502", "unknown-operation: This operation is not allowed" ...
+  // "request-failed: The site cannot be reached", "unknown-operation: This operation is not allowed" ...
 }
 ```
 
@@ -70,15 +78,24 @@ Errors cross the context bridge as plain `Error` objects, so the code is the sta
 ## Storing the key
 
 ```ts
-const keys = createKeyStore({ safeStorage, readFile, writeFile, chmod, unlink, path: join(app.getPath('userData'), 'exponential.key') });
-await keys.set(keyFromYourSettingsDialog); // encrypted, mode 0600
+import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+
+await app.whenReady();                    // safeStorage works only after this
+const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink, path: join(app.getPath('userData'), 'exponential.key') });
+await keys.set(keyFromYourSettingsDialog); // encrypted, mode 0600, replaced in one step
 const key = await keys.get();             // null when none is stored
 await keys.clear();                       // needs unlink
 ```
 
 `safeStorage` uses the macOS keychain, DPAPI on Windows, and the secret service (kwallet, gnome-keyring) on Linux. On
-a Linux session without one, `isEncryptionAvailable()` is false and the store refuses to write. If you accept a
-plain-text key on disk there, pass `allowPlaintext: true`; the file still gets mode 0600.
+a Linux session without one, `isEncryptionAvailable()` is false, or Electron falls back to the `basic_text` backend
+(a password built into Chromium, which is no protection); the store treats both as no encryption and refuses to write
+(it reads `getSelectedStorageBackend()` when your Electron has it). If you accept a plain-text key on disk there, pass
+`allowPlaintext: true`; the file still gets mode 0600.
+
+`set()` writes a new temporary file next to the key file (flag `wx`, so never an existing file or a link), sets and
+checks mode 0600, and renames it over the key file, so a crash never leaves half a key. `get()` refuses a key file
+whose mode is not 0600. Modes are not checked on Windows (`checkMode: false` there by default).
 
 After a key changes, make a new client (`client.with({ auth: apiKey(newKey) })`) and expose it again (call the
 `dispose` function first).

@@ -17,13 +17,14 @@ npm install @exponentialcms/client @exponentialcms/electron
 ```ts
 // main.ts (main process)
 import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { apiKey, createClient } from '@exponentialcms/client';
 import { createKeyStore, exposeExponential } from '@exponentialcms/electron/main';
 
 app.whenReady().then(async () => {
-  const keys = createKeyStore({ safeStorage, readFile, writeFile, chmod, path: join(app.getPath('userData'), 'exponential.key') });
+  // safeStorage works only once the app is ready: call get() and set() after whenReady()
+  const keys = createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod, unlink, path: join(app.getPath('userData'), 'exponential.key') });
   const key = await keys.get();
   const client = createClient({ url: 'https://www.example.com', siteaccess: 'site', ...(key ? { auth: apiKey(key) } : {}) });
 
@@ -36,15 +37,25 @@ app.whenReady().then(async () => {
     },
   });
 
-  new BrowserWindow({ webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true } });
+  new BrowserWindow({ webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true } });
 });
 ```
 
+A sandboxed preload script (`sandbox: true`, the default since Electron 20) can `require()` only `electron` and a few
+built-ins, not packages from `node_modules`. Either bundle the preload (esbuild, Vite, webpack) so
+`@exponentialcms/electron/preload` is inlined, or write the bridge inline; it is these few lines:
+
 ```js
-// preload.cjs
+// preload.js: works in a sandboxed renderer without a bundler
 const { contextBridge, ipcRenderer } = require('electron');
-const { exponentialBridge } = require('@exponentialcms/electron/preload');
-contextBridge.exposeInMainWorld('exponential', exponentialBridge(ipcRenderer));
+contextBridge.exposeInMainWorld('exponential', {
+  async run(name, variables = {}) {
+    const answer = await ipcRenderer.invoke('exponential', { name, variables });
+    if (answer && answer.ok === true) return answer.data;
+    const error = (answer && answer.error) || {};
+    throw new Error(`${error.code || 'request-failed'}: ${error.message || 'The request failed'}`);
+  },
+});
 ```
 
 ```ts
@@ -57,7 +68,8 @@ const { node } = await window.exponential.run('article', { id: 42 });
 | Export | What it does |
 |---|---|
 | `exposeExponential({ ipcMain, client, operations, allowedOrigins, channel?, maxVariablesBytes?, maxDepth? })` (`/main`) | registers `ipcMain.handle(channel)`; returns a function that removes it |
-| `createKeyStore({ safeStorage, readFile, writeFile, chmod?, unlink?, path, allowPlaintext? })` (`/main`) | `{ get, set, clear }` for an API key encrypted with `safeStorage`, file mode 0600 |
+| `createKeyStore({ safeStorage, readFile, writeFile, rename, stat, chmod?, unlink?, path, allowPlaintext?, checkMode? })` (`/main`) | `{ get, set, clear }` for an API key encrypted with `safeStorage` in a 0600 file, replaced atomically; call after `app.whenReady()` |
+| `encryptionUsable(safeStorage)` (`/main`) | whether `safeStorage` really encrypts (not the Linux `basic_text` or `unknown` backend) |
 | `originOf(url)` (`/main`) | `scheme://host[:port]` of an address (`file://` for files, `null` for `about:`, `data:`) |
 | `assertPlainJson(value, { maxBytes?, maxDepth? })` (`/main`) | throws unless the value is plain JSON within the limits |
 | `errorResult(error)` (`/main`) | the plain-object error answer of a failed request |
@@ -74,12 +86,18 @@ with the codes `forbidden-origin`, `unknown-operation`, `invalid-variables` and 
   marked `mutation: true`, or `exposeExponential()` refuses to start.
 - Variables must be plain JSON (no functions, class instances, accessors, `__proto__` keys), 64 KiB and 32 levels at
   most by default. Values reach the document only as GraphQL variables.
-- The origin of `event.senderFrame.url` is checked against `allowedOrigins`. `file://` must be listed explicitly and
-  allows every local file, so prefer a custom protocol (`app://bundle`). Pages from `about:` or `data:` are refused.
-- Errors are plain objects: kind, status, GraphQL codes and a message with anything that looks like a key or a bearer
-  token removed. No stack traces, no headers.
-- `createKeyStore()` refuses to write a key when `safeStorage.isEncryptionAvailable()` is false, unless you set
-  `allowPlaintext: true`; it also refuses to read a plain-text key without it.
+- The origin of `event.senderFrame.url` is checked against `allowedOrigins`, on every request: a window that navigated
+  to another site is refused from then on, and a frame that is gone (`senderFrame` null) is refused too. Entries must
+  be written exactly as origins (`https://app.example.com`, `app://bundle`, no path, no trailing slash, lower case);
+  anything else throws at setup. Pages from files are allowed only with exactly `file://`, which allows every local
+  file, so prefer a custom protocol (`app://bundle`). Pages from `about:` or `data:` are refused.
+- Errors are plain objects: kind, status, GraphQL codes and a fixed message per kind. Only a GraphQL error carries the
+  server's message, with anything that looks like a key or a bearer token removed. No stack traces, no headers, no
+  proxy or network details.
+- `createKeyStore()` refuses to write a key when `safeStorage` has no real encryption (`isEncryptionAvailable()` is
+  false, or Linux uses the `basic_text` / `unknown` backend), unless you set `allowPlaintext: true`; it also refuses
+  to read a plain-text key without it. It writes a new temporary file (flag `wx`, mode 0600), checks its mode, and
+  renames it over the key file; it refuses a key file whose mode is not 0600 (not checked on Windows).
 
 More in [docs/guide.md](docs/guide.md).
 

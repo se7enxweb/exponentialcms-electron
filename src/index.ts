@@ -7,6 +7,7 @@ export {
   DEFAULT_CHANNEL,
   assertPlainJson,
   createKeyStore,
+  encryptionUsable,
   errorResult,
   exposeExponential,
   originOf,
