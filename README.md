@@ -1,20 +1,28 @@
 # @exponentialcms/electron
 
-[![CI](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml) [![License: MIT OR LGPL-2.1-or-later OR GPL-2.0-or-later](https://img.shields.io/badge/license-MIT%20OR%20LGPL--2.1--or--later%20OR%20GPL--2.0--or--later-blue)](LICENSING.md) ![npm: not published yet](https://img.shields.io/badge/npm-not%20published%20yet-lightgrey)
+[![CI](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-electron/actions/workflows/live.yml) [![License: MIT OR LGPL-2.1-or-later OR GPL-2.0-or-later](https://img.shields.io/badge/license-MIT%20OR%20LGPL--2.1--or--later%20OR%20GPL--2.0--or--later-blue)](LICENSING.md)
 
-[Electron](https://www.electronjs.org) integration for the [Exponential CMS](https://github.com/se7enxweb/exponential):
-the client, and with it the API key, stays in the main process. Renderers run named operations of an allow-list over
+[Electron](https://www.electronjs.org) integration for the [Exponential CMS](https://github.com/se7enxweb/exponential),
+for developers of desktop apps that show or edit Exponential content: the client, and with it the API key, stays in
+the main process. Renderers run named operations of an allow-list over
 IPC and get plain data back; the key is stored on disk encrypted with Electron's `safeStorage`. TypeScript, ESM and
 CommonJS, Node 20+, no runtime dependencies, and no dependency on `electron` itself (its objects are typed
 structurally).
 
-> Status: 1.0.0, not published yet. Peer: `@exponentialcms/client`.
+## Install
+
+```bash
+npm i @exponentialcms/electron @exponentialcms/client
+```
+
+> Not on npm yet: until the first release, install from GitHub instead:
+> `npm i github:se7enxweb/exponentialcms-electron github:se7enxweb/exponentialcms-client`.
+
+Peer dependencies: `@exponentialcms/client` ^1.0.0 (required) and `electron` 28 or later (optional: the package never
+imports it, its objects are typed structurally). Exponential 6.0 or later with the GraphQL API switched on. More:
+[docs/installation.md](docs/installation.md).
 
 > New here? The [5-minute Hello World](https://github.com/se7enxweb/create-exponentialcms/blob/main/docs/getting-started.md) runs Exponential 6 in a container and puts a typed query on a page.
-
-```sh
-npm install @exponentialcms/client @exponentialcms/electron
-```
 
 ## Quick start
 
@@ -67,7 +75,19 @@ contextBridge.exposeInMainWorld('exponential', {
 const { node } = await window.exponential.run('article', { id: 42 });
 ```
 
-## API
+## Features
+
+- **The key stays in the main process.** The page gets one function, `run(name, variables)`.
+- **An allow-list of operations.** Pages name operations; they never send GraphQL. Mutations must be marked.
+- **Origin checks on every request**, from the sending frame; exact origins, custom protocols, `file://` only exactly.
+- **Plain JSON variables** with size and depth limits; prototype-pollution keys refused.
+- **Plain-object errors** with fixed messages; credentials redacted from server messages.
+- **An encrypted key store** with `safeStorage`: 0600 file, atomic replace, no plain text unless you allow it.
+- **No dependency on `electron`**: structural types, testable with stand-ins.
+
+## API reference
+
+Every export with its full TSDoc and a type-checked example: [docs/api-reference.md](docs/api-reference.md).
 
 | Export | What it does |
 |---|---|
@@ -82,6 +102,61 @@ const { node } = await window.exponential.run('article', { id: 42 });
 
 The answer on the channel is `{ ok: true, data }` or `{ ok: false, error: { code, message, kind?, codes?, status? } }`
 with the codes `forbidden-origin`, `unknown-operation`, `invalid-variables` and `request-failed`.
+
+### Rendering content
+
+This package is a transport, not a renderer: the page gets plain data (rich text as its stored XML, images as their
+aliases) and renders it with the package of its UI framework, for example `RichText` and `ExpImage` of
+[@exponentialcms/react](https://github.com/se7enxweb/exponentialcms-react), or `toHtml()` of
+[@exponentialcms/richtext](https://github.com/se7enxweb/exponentialcms-richtext) (escaped HTML, unsafe link
+addresses dropped) for a page without a framework.
+
+## Configuration
+
+The options in short; every option with its full description: [docs/configuration.md](docs/configuration.md).
+
+| Function | Option | Type | Default |
+|---|---|---|---|
+| `exposeExponential` | `ipcMain` | `IpcMainLike` | (required) |
+| `exposeExponential` | `client` | `Pick<ExponentialClient, 'request'>` | (required) |
+| `exposeExponential` | `operations` | `Record<string, ExponentialOperation>` | (required) |
+| `exposeExponential` | `allowedOrigins` | `string[]` | (required, at least one) |
+| `exposeExponential` | `channel` | `string` | `'exponential'` (`DEFAULT_CHANNEL`) |
+| `exposeExponential` | `maxVariablesBytes` | `number` | `65536` |
+| `exposeExponential` | `maxDepth` | `number` | `32` |
+| `ExponentialOperation` | `document` / `mutation` | `string` / `boolean` | (required) / `false` |
+| `createKeyStore` | `safeStorage`, `readFile`, `writeFile`, `rename`, `stat`, `path` | Electron's `safeStorage`, `fs.promises` functions, `string` | (required) |
+| `createKeyStore` | `chmod`, `unlink` | `fs.promises` functions | none |
+| `createKeyStore` | `allowPlaintext` | `boolean` | `false` |
+| `createKeyStore` | `checkMode` | `boolean` | `true`, except on Windows |
+| `exponentialBridge` | `channel` | `string` | `'exponential'` |
+
+## Errors
+
+The package defines no error classes. The bridge answers a failed request with a plain object, never a thrown error;
+setup mistakes throw at once in the main process. More: [docs/errors-and-retries.md](docs/errors-and-retries.md).
+
+| Error | When | Where |
+|---|---|---|
+| `{ ok: false, error: { code: 'forbidden-origin' } }` | the sending frame's origin is not in `allowedOrigins`, or the frame is gone | the page (`run()` rejects) |
+| `{ ok: false, error: { code: 'unknown-operation' } }` | the request names no operation, or one not in `operations` | the page |
+| `{ ok: false, error: { code: 'invalid-variables' } }` | the variables are not plain JSON, too deep or too big | the page |
+| `{ ok: false, error: { code: 'request-failed', kind, status?, codes? } }` | the client threw (network, HTTP, GraphQL, timeout) | the page |
+| `TypeError` | `exposeExponential()` with a mutation not marked `mutation: true`, a bad origin, an empty `allowedOrigins`, an operation without a document | thrown at setup |
+| `TypeError` | `assertPlainJson()` with a value that is not plain JSON or over the limits; `createKeyStore().set()` with a key that does not start with `expk_` | thrown in the main process |
+| `Error` (`exponential: ...`) | `createKeyStore()`: no real encryption (unless `allowPlaintext`), a key file whose mode is not 0600, a key file that cannot be read or decrypted, `clear()` without `unlink` | thrown in the main process |
+
+## Runtime compatibility
+
+| Runtime | Supported | Tested in CI |
+|---|---|---|
+| Node.js 20, 22, 24 | yes | yes |
+| Electron 28 and later (main process and preload) | yes | not tested in CI: the tests use stand-ins with Electron's shapes (`ipcMain`, `safeStorage`, `ipcRenderer`) |
+| macOS, Windows | yes | not tested in CI: CI runs on Linux; the key store skips the mode check on Windows |
+| Linux | yes | yes |
+| ESM and CommonJS | both, typed | yes |
+| Bun, Deno, browsers | not a target | no: Electron apps run on Node.js |
+| Exponential | 6.0 or later, GraphQL API on | through the client's contract tests |
 
 ## Security
 
@@ -105,25 +180,12 @@ with the codes `forbidden-origin`, `unknown-operation`, `invalid-variables` and 
 
 More in [docs/security.md](docs/security.md) and [docs/guide.md](docs/guide.md).
 
-## Features
+## Related packages
 
-- **The key stays in the main process.** The page gets one function, `run(name, variables)`.
-- **An allow-list of operations.** Pages name operations; they never send GraphQL. Mutations must be marked.
-- **Origin checks on every request**, from the sending frame; exact origins, custom protocols, `file://` only exactly.
-- **Plain JSON variables** with size and depth limits; prototype-pollution keys refused.
-- **Plain-object errors** with fixed messages; credentials redacted from server messages.
-- **An encrypted key store** with `safeStorage`: 0600 file, atomic replace, no plain text unless you allow it.
-- **No dependency on `electron`**: structural types, testable with stand-ins.
-
-## Compatibility
-
-| | Supported | Tested in CI |
-|---|---|---|
-| Electron | 28 and later | no (stand-ins with Electron's shapes) |
-| Node.js | 20, 22, 24 | yes |
-| macOS, Windows, Linux | yes | Linux |
-| TypeScript | 5.x | yes |
-| ESM and CommonJS | both, typed | yes |
+- [@exponentialcms/client](https://github.com/se7enxweb/exponentialcms-client): the GraphQL client the main process holds.
+- [@exponentialcms/react](https://github.com/se7enxweb/exponentialcms-react): `RichText` and `ExpImage` for a React renderer.
+- [@exponentialcms/richtext](https://github.com/se7enxweb/exponentialcms-richtext): rich text as escaped HTML, Markdown or text.
+- [@exponentialcms/tauri](https://github.com/se7enxweb/exponentialcms-tauri): the same idea for Tauri apps.
 
 ## Documentation
 
@@ -133,7 +195,12 @@ Start at **[docs/README.md](docs/README.md)** (reading paths per audience). High
 [origins](docs/origins.md), [the key store](docs/key-store.md), [offline](docs/offline.md),
 [testing](docs/testing.md), [troubleshooting](docs/troubleshooting.md), and 9 runnable [examples](examples/README.md).
 
-## Development
+Exponential itself: [doc.exponential.earth](https://doc.exponential.earth/) and
+[github.com/se7enxweb/exponential](https://github.com/se7enxweb/exponential).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The checks CI runs:
 
 ```bash
 npm ci

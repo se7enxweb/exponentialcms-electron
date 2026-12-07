@@ -25,3 +25,6 @@ to npm; everything since the start of the package is listed here.
 - Updated: network, HTTP and other non-GraphQL failures reach the renderer with a fixed message.
 - Updated: the quick start works with sandboxed preloads; `electron` is an optional peer; `typesVersions` for the
   subpaths.
+- Updated: the README follows the shared standard of the SDK: install with peers, configuration and errors tables, a runtime table that says what CI really runs (Electron, macOS and Windows are not tested in CI), security, related packages, and where to render content (the renderer packages; this package is the transport).
+- Updated: CI runs the release gates as blocking checks.
+
