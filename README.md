@@ -15,9 +15,6 @@ structurally).
 npm i @exponentialcms/electron @exponentialcms/client
 ```
 
-> Not on npm yet: until the first release, install from GitHub instead:
-> `npm i github:se7enxweb/exponentialcms-electron github:se7enxweb/exponentialcms-client`.
-
 Peer dependencies: `@exponentialcms/client` ^1.0.0 (required) and `electron` 28 or later (optional: the package never
 imports it, its objects are typed structurally). Exponential 6.0 or later with the GraphQL API switched on. More:
 [docs/installation.md](docs/installation.md).
