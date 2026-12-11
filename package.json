@@ -1,6 +1,6 @@
 {
   "name": "@exponentialcms/electron",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Electron integration for the Exponential CMS: the client and its API key stay in the main process, renderers run named operations of an allow-list over IPC, and the key is stored encrypted with safeStorage.",
   "keywords": [
     "exponential",
