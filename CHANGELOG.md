@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.0.3 (2026-12-10)
+
+- Updated: Published from GitHub Actions with npm provenance: the package page on npmjs.com links the commit
+  and the workflow run that built this version. The code is the same as in 1.0.2.
+
+## 1.0.2 (2026-12-09)
 
 The first release on npm. The GitHub tag v1.0.0 marks an earlier state of this work and was never published
 to npm; everything since the start of the package is listed here.
@@ -25,3 +30,6 @@ to npm; everything since the start of the package is listed here.
 - Updated: network, HTTP and other non-GraphQL failures reach the renderer with a fixed message.
 - Updated: the quick start works with sandboxed preloads; `electron` is an optional peer; `typesVersions` for the
   subpaths.
+- Updated: the README follows the shared standard of the SDK: install with peers, configuration and errors tables, a runtime table that says what CI really runs (Electron, macOS and Windows are not tested in CI), security, related packages, and where to render content (the renderer packages; this package is the transport).
+- Updated: CI runs the release gates as blocking checks.
+
